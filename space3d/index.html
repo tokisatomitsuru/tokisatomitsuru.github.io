@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>space3d</title>
@@ -29,7 +29,7 @@
 </head>
 <body>
 <div id="info"></div>
-<div id="hint">ドラッグ: 回転 / ホイール: ズーム / 右ドラッグ: 移動</div>
+<div id="hint">Drag: orbit / Wheel: zoom / Right-drag: pan</div>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -48,8 +48,8 @@ const P = {
   personH: 1.7,      // プレーヤーの身長
 
   // プレーヤー (各画面に1人)
-  playerMode: '椅子',  // '椅子' = リクライニング椅子 / '立ち'
-  playerSide: '外側',  // 六角形の '外側' か '内側' か
+  playerMode: 'Chair',  // 'Chair' = リクライニング椅子 / 'Standing'
+  playerSide: 'Outside',  // 六角形の 'Outside' か 'Inside' か
   playerDist: 3.0,    // 面からの水平距離 (m)
   recline: 40,        // 椅子の倒し角 (度, 0=直立)
 
@@ -58,7 +58,7 @@ const P = {
   propSeed: 1,        // 配置の乱数の種
 
   // プロジェクター
-  mode: 'フロント',   // 'フロント' = 外から投写 / 'リア' = 中から投写
+  mode: 'Front',   // 'Front' = 外から投写 / 'Rear' = 中から投写
   throwRatio: 1.46,  // スローレシオ (投写距離 ÷ 画面幅)
   shiftV: -60,       // 上下レンズシフト (%)。＋=本体が画面中心より下 / −=天吊りで上
   showBeam: true,
@@ -225,7 +225,7 @@ function build() {
 
   // 投写距離 (レンズ先端〜スクリーン)。レンズは画面に正対させ、台形補正なしの前提
   const D = P.throwRatio * w;
-  const sign = P.mode === 'フロント' ? 1 : -1;  // 面の外側(+z) か 内側(-z) か
+  const sign = P.mode === 'Front' ? 1 : -1;  // 面の外側(+z) か 内側(-z) か
   const lensY = h / 2 - (P.shiftV / 100) * h;  // 面ローカル: 底辺が y=0
 
   const projectors = [], faces = [];
@@ -285,8 +285,8 @@ function build() {
   }
 
   // ---- プレーヤー: 各面の正面に1人ずつ、面の方を向く ----
-  const outside = P.playerSide === '外側';
-  const seated = P.playerMode === '椅子';
+  const outside = P.playerSide === 'Outside';
+  const seated = P.playerMode === 'Chair';
   const recline = THREE.MathUtils.degToRad(P.recline);
   const playerR = outside ? apothem + P.playerDist : Math.max(apothem - P.playerDist, 0);
   const eyeY = P.personH * (seated ? SEAT_Y + Math.cos(recline) * EYE_FROM_HIP : EYE_STAND);
@@ -337,25 +337,25 @@ function build() {
 
   const f = (v) => v.toFixed(2);
   const mark = (ok, a, b) => `<span class="${ok ? 'ok' : 'ng'}">${ok ? a : b}</span>`;
-  const hRange = minY === maxY || maxY - minY < 0.01 ? `${f(minY)} m` : `${f(minY)}〜${f(maxY)} m`;
+  const hRange = minY === maxY || maxY - minY < 0.01 ? `${f(minY)} m` : `${f(minY)}–${f(maxY)} m`;
   infoEl.innerHTML =
-    `<b>${PJ.name} × ${n}台 / ${P.mode}投写</b>
-画面 ${f(w)} × ${f(h)} m (対角 ${(Math.hypot(w, h) / 0.0254).toFixed(0)}型)
-投写距離 <b>${f(D)} m</b> (この幅で可能な範囲 ${f(PJ.ratioMin * w)}〜${f(PJ.ratioMax * w)} m)
-本体の高さ ${hRange}
-スクリーンが部屋に収まるか: ${mark(screenFits, 'OK', 'はみ出す')}
-本体が部屋に収まるか: ${mark(fits, 'OK', 'はみ出す')}
-他機がビームを遮るか: ${mark(!blocked, 'なし', blocked + '台が光路内')}` +
-    (P.mode === 'リア'
-      ? `\n六角形の内法 (面〜対面) ${f(apothem * 2)} m: ${mark(D + PJ.d < apothem * 2, '収まる', '対面に当たる')}`
-      : `\n中心から本体後端まで ${f(apothem + D + PJ.d)} m`) +
-    `\nプレーヤー (${P.playerMode}・${P.playerSide}): 画面中心への仰角 ${THREE.MathUtils.radToDeg(gazeUp).toFixed(0)}°` +
-    (seated ? ` / 倒し角 ${P.recline}°` : '') +
+    `<b>${PJ.name} × ${n} / ${P.mode} projection</b>
+Screen ${f(w)} × ${f(h)} m (${(Math.hypot(w, h) / 0.0254).toFixed(0)}" diagonal)
+Throw distance <b>${f(D)} m</b> (possible at this width: ${f(PJ.ratioMin * w)}–${f(PJ.ratioMax * w)} m)
+Projector height ${hRange}
+Screens fit in room: ${mark(screenFits, 'OK', 'No')}
+Projectors fit in room: ${mark(fits, 'OK', 'No')}
+Beam blocked by other units: ${mark(!blocked, 'No', blocked + ' unit(s) in beam')}` +
+    (P.mode === 'Rear'
+      ? `\nInner span (face to opposite face) ${f(apothem * 2)} m: ${mark(D + PJ.d < apothem * 2, 'OK', 'hits opposite screen')}`
+      : `\nCenter to projector rear ${f(apothem + D + PJ.d)} m`) +
+    `\nPlayers (${P.playerMode}, ${P.playerSide}): look-up angle to screen center ${THREE.MathUtils.radToDeg(gazeUp).toFixed(0)}°` +
+    (seated ? ` / recline ${P.recline}°` : '') +
     (maxNote ? `\n${maxNote}` : '');
 
   placeProps((outside ? playerR : apothem) + 1.6);
 
-  return { ok: screenFits && fits && !blocked && (P.mode !== 'リア' || D + PJ.d < apothem * 2) };
+  return { ok: screenFits && fits && !blocked && (P.mode !== 'Rear' || D + PJ.d < apothem * 2) };
 }
 
 // 今の位置・回転・傾き・投写方式のまま、16:9 で収まる最大の面幅を二分探索
@@ -371,9 +371,9 @@ function findMaxScreen() {
   else { for (let k = 0; k < 12; k++) { const m = (lo + hi) / 2; test(m) ? (lo = m) : (hi = m); } res = lo; }
   P.screenW = keep.w; P.screenH = keep.h; P.throwRatio = keep.r;
   maxNote = res
-    ? `<b>最大サイズ (${P.mode}, 最広角, 16:9)</b>: ${res.toFixed(2)} × ${(res * 9 / 16).toFixed(2)} m` +
-      ` (${(Math.hypot(res, res * 9 / 16) / 0.0254).toFixed(0)}型)` + (res >= MAX_W ? ' ※300型の上限' : '')
-    : '<b>最大サイズ</b>: この条件では収まらない';
+    ? `<b>Max size (${P.mode}, widest zoom, 16:9)</b>: ${res.toFixed(2)} × ${(res * 9 / 16).toFixed(2)} m` +
+      ` (${(Math.hypot(res, res * 9 / 16) / 0.0254).toFixed(0)}")` + (res >= MAX_W ? ' (300" limit)' : '')
+    : '<b>Max size</b>: does not fit in this setup';
   build();
   return res;
 }
@@ -739,29 +739,29 @@ function placeProps(keepout) {
 build();
 
 // ---- 操作パネル ----
-const gui = new GUI({ title: '設定' });
-const gs = gui.addFolder('スクリーン');
-gs.add(P, 'yaw', -180, 180, 1).name('全体の回転 (°)');
-gs.add(P, 'tilt', 0, 45, 1).name('面の傾き (°)');
-gs.add(P, 'rigX', -8, 8, 0.1).name('位置 左右 (m)');
-gs.add(P, 'rigZ', -10, 11, 0.1).name('位置 前後 (m)');
-gs.add(P, 'screenW', 2, 6, 0.05).name('幅 (m)');
-gs.add(P, 'screenH', 1, 4, 0.05).name('高さ (m)');
-gs.add(P, 'bottomY', 0, 6, 0.05).name('下端の高さ (m)');
-const gp = gui.addFolder('プロジェクター ' + PJ.name);
-gp.add(P, 'mode', ['フロント', 'リア']).name('投写方式');
-gp.add(P, 'throwRatio', PJ.ratioMin, PJ.ratioMax, 0.01).name('スローレシオ');
-gp.add(P, 'shiftV', -PJ.shiftVMax, PJ.shiftVMax, 1).name('上下シフト (%)');
-gp.add(P, 'showBeam').name('光路を表示');
-gp.add({ run: findMaxScreen }, 'run').name('最大サイズを計算');
-const gl = gui.addFolder('プレーヤー');
-gl.add(P, 'playerMode', ['椅子', '立ち']).name('モード');
-gl.add(P, 'playerSide', ['外側', '内側']).name('位置');
-gl.add(P, 'playerDist', 0.5, 8, 0.1).name('面からの距離 (m)');
-gl.add(P, 'recline', 0, 75, 1).name('椅子の倒し角 (°)');
-const go = gui.addFolder('小道具');
-go.add(P, 'propCount', 0, 20, 1).name('個数');
-go.add({ shuffle() { P.propSeed++; build(); } }, 'shuffle').name('並べ直す');
+const gui = new GUI({ title: 'Settings' });
+const gs = gui.addFolder('Screens');
+gs.add(P, 'yaw', -180, 180, 1).name('Rotation (°)');
+gs.add(P, 'tilt', 0, 45, 1).name('Face tilt (°)');
+gs.add(P, 'rigX', -8, 8, 0.1).name('Position X (m)');
+gs.add(P, 'rigZ', -10, 11, 0.1).name('Position Z (m)');
+gs.add(P, 'screenW', 2, 6, 0.05).name('Width (m)');
+gs.add(P, 'screenH', 1, 4, 0.05).name('Height (m)');
+gs.add(P, 'bottomY', 0, 6, 0.05).name('Bottom height (m)');
+const gp = gui.addFolder('Projector ' + PJ.name);
+gp.add(P, 'mode', ['Front', 'Rear']).name('Projection');
+gp.add(P, 'throwRatio', PJ.ratioMin, PJ.ratioMax, 0.01).name('Throw ratio');
+gp.add(P, 'shiftV', -PJ.shiftVMax, PJ.shiftVMax, 1).name('Vertical shift (%)');
+gp.add(P, 'showBeam').name('Show beams');
+gp.add({ run: findMaxScreen }, 'run').name('Find max screen size');
+const gl = gui.addFolder('Players');
+gl.add(P, 'playerMode', ['Chair', 'Standing']).name('Mode');
+gl.add(P, 'playerSide', ['Outside', 'Inside']).name('Side');
+gl.add(P, 'playerDist', 0.5, 8, 0.1).name('Distance from screen (m)');
+gl.add(P, 'recline', 0, 75, 1).name('Chair recline (°)');
+const go = gui.addFolder('Props');
+go.add(P, 'propCount', 0, 20, 1).name('Count');
+go.add({ shuffle() { P.propSeed++; build(); } }, 'shuffle').name('Shuffle');
 gui.onChange((e) => { if (e.property !== 'run' && e.property !== 'shuffle') { maxNote = ''; build(); } });
 
 addEventListener('resize', () => {
