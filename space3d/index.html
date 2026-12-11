@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>space3d</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0c10; overflow: hidden; }
+  #hint {
+    position: fixed; left: 12px; bottom: 10px; color: #8a8f9c;
+    font: 12px/1.5 system-ui, sans-serif; pointer-events: none;
+  }
+  #info {
+    position: fixed; left: 12px; top: 10px; color: #c9cdd6;
+    font: 12px/1.6 system-ui, sans-serif; pointer-events: none;
+    background: rgba(11, 12, 16, 0.72); padding: 8px 10px; border-radius: 6px;
+    max-width: 280px; white-space: pre-line;
+  }
+  #info b { color: #fff; }
+  #info .ok { color: #7fd69a; }
+  #info .ng { color: #ff8a7a; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="info"></div>
+<div id="hint">ドラッグ: 回転 / ホイール: ズーム / 右ドラッグ: 移動</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import GUI from 'three/addons/libs/lil-gui.module.min.js';
+
+// ---- 寸法 (メートル)。右上のパネルからも変えられます ----
+const P = {
+  sides: 6,          // 面の数
+  screenW: 4.0,      // 1面の幅
+  screenH: 2.25,     // 1面の高さ (16:9)
+  bottomY: 2.5,      // スクリーン下端の床からの高さ (傾き0のとき)
+  yaw: 0,            // 六角形全体の回転 (度)
+  tilt: 0,           // 各面の傾き (度)。底辺を軸に、＋で上辺が外へ開いて面が下を向く
+  rigX: 0,           // 六角形の中心位置: 左右 (m)
+  rigZ: 0.5,         // 六角形の中心位置: 前後 (m)。0 = 舞台フロントライン、＋ = 客席側
+  personH: 1.7,      // プレーヤーの身長
+
+  // プレーヤー (各画面に1人)
+  playerMode: '椅子',  // '椅子' = リクライニング椅子 / '立ち'
+  playerSide: '外側',  // 六角形の '外側' か '内側' か
+  playerDist: 3.0,    // 面からの水平距離 (m)
+  recline: 40,        // 椅子の倒し角 (度, 0=直立)
+
+  // 周囲の小道具
+  propCount: 10,      // 個数
+  propSeed: 1,        // 配置の乱数の種
+
+  // プロジェクター
+  mode: 'フロント',   // 'フロント' = 外から投写 / 'リア' = 中から投写
+  throwRatio: 1.46,  // スローレシオ (投写距離 ÷ 画面幅)
+  shiftV: -60,       // 上下レンズシフト (%)。＋=本体が画面中心より下 / −=天吊りで上
+  showBeam: true,
+};
+
+// Panasonic PT-FRQ60JB (公称値)
+const PJ = {
+  name: 'PT-FRQ60JB',
+  ratioMin: 1.46, ratioMax: 2.93,   // 2.0倍ズーム
+  shiftVMax: 71,                    // 上下 +71% (天吊りで反転すれば −71%)
+  w: 0.498, h: 0.168, d: 0.492,     // 外形 (m)
+};
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0c10);
+scene.fog = new THREE.Fog(0x0b0c10, 40, 90);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 200);
+camera.position.set(17, 9, 24);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, P.bottomY + P.screenH / 2 - 0.6, 0);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.95;
+
+scene.add(new THREE.HemisphereLight(0x9aa4c0, 0x15161a, 1.2));
+
+// ---- 床と天井 ----
+// YCAM スタジオA 平面図 (Studio A Plan, 1:100, 2003-07-01) から読み取った寸法。
+// 原点 = 舞台フロントライン上のセンター。z の − が舞台奥、＋ が客席側。
+// 高さは図面に無いので公式ページの値 (舞台 16m スノコ下 / 客席側 9m 固定ブリッジ)。
+const ROOM = {
+  stage: { halfW: 10.5, depth: 12.9, h: 16 },   // 舞台側 (奥の可動壁まで)
+  house: { halfW: 10.2, depth: 13.9, h: 9 },    // 客席側 (平土間)
+};
+// バトンと照明ブリッジの位置 (s = フロントラインから舞台奥へ m。図面から約±5cmで読み取り)
+const BATTENS = [
+  ['#25', 11.83], ['#24', 11.60], ['#23', 11.34], ['UHL', 10.19], ['#22', 8.34], ['#21', 8.09],
+  ['#20', 7.58], ['#19', 7.09], ['#18', 6.59], ['#17', 4.74], ['#16', 4.48], ['#15', 3.98],
+  ['#14', 3.49], ['#13', 2.98], ['#12', 1.14], ['#11', 0.88], ['#10', 0.63], ['#09', 0.37],
+  ['#08', 0.14], ['#07', -0.73], ['#06', -1.52], ['#05', -3.60], ['#04', -6.00],
+  ['#03', -8.10], ['#02', -10.50], ['#01', -12.63],
+];
+const BRIDGES = [['L6', 9.15], ['L5', 5.64], ['L4', 2.01], ['L3', -2.58], ['L2', -7.06], ['L1', -11.56]];
+
+const zoneAt = (z) => (z < 0 ? ROOM.stage : ROOM.house);
+const ceilAt = (z) => zoneAt(z).h;
+function inRoom(p, margin = 0.3) {
+  const zone = zoneAt(p.z);
+  const zOk = p.z < 0 ? p.z >= -zone.depth + margin : p.z <= zone.depth - margin;
+  return Math.abs(p.x) <= zone.halfW - margin && zOk && p.y >= 0.1 && p.y <= zone.h;
+}
+
+{
+  const S = ROOM.stage, H = ROOM.house;
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0x1a1c22, roughness: 0.95 });
+  // 内向きの面だけ描くので、外から覗くと手前の壁は透けて見える
+  const wall = (w, h, x, y, z, rotY) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), wallMat);
+    m.position.set(x, y, z); m.rotation.y = rotY; scene.add(m);
+  };
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(S.halfW * 2, S.depth + H.depth), wallMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.z = (H.depth - S.depth) / 2;
+  scene.add(floor);
+  for (const s of [-1, 1]) {
+    wall(S.depth, S.h, s * S.halfW, S.h / 2, -S.depth / 2, -s * Math.PI / 2);   // 舞台の袖壁
+    wall(H.depth, H.h, s * H.halfW, H.h / 2, H.depth / 2, -s * Math.PI / 2);    // 客席側の側壁
+  }
+  wall(S.halfW * 2, S.h, 0, S.h / 2, -S.depth, 0);                // 舞台奥の可動壁
+  wall(H.halfW * 2, H.h, 0, H.h / 2, H.depth, Math.PI);           // 客席後方の壁
+  wall(S.halfW * 2, S.h - H.h, 0, (S.h + H.h) / 2, 0, Math.PI);   // 天井の段差 (9m→16m)
+
+  // 床グリッド (1m マス) とフロントライン
+  const pts = [];
+  for (let x = -10; x <= 10; x++) pts.push(x, 0, -S.depth, x, 0, H.depth);
+  for (let z = -12; z <= 13; z++) pts.push(-zoneAt(z).halfW, 0, z, zoneAt(z).halfW, 0, z);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  const grid = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x2c3039 }));
+  grid.position.y = 0.003;
+  scene.add(grid);
+  scene.add(new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-S.halfW, 0.005, 0), new THREE.Vector3(S.halfW, 0.005, 0)]),
+    new THREE.LineBasicMaterial({ color: 0x6f7686 })));
+
+  // バトン (細い線) と照明ブリッジ (太い箱)。高さは各ゾーンの天井位置に仮置き
+  const batMat = new THREE.MeshStandardMaterial({ color: 0x7c8494, roughness: 0.4, metalness: 0.7 });
+  const brMat = new THREE.MeshStandardMaterial({ color: 0x3a3f4b, roughness: 0.7 });
+  for (const [, s] of BATTENS) {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 19.6, 8), batMat);
+    m.rotation.z = Math.PI / 2;
+    m.position.set(0, ceilAt(-s) - 0.05, -s);
+    scene.add(m);
+  }
+  for (const [, s] of BRIDGES) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(19.8, 0.25, 0.9), brMat);
+    m.position.set(0, ceilAt(-s) - 0.125, -s);
+    scene.add(m);
+  }
+}
+
+// ---- 六角形スクリーン + プロジェクター ----
+const texCache = new Map();
+function screenTexture(i) {
+  const aspect = P.screenH / P.screenW;
+  const key = i + ':' + aspect.toFixed(3);
+  if (texCache.has(key)) return texCache.get(key);
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = Math.round(1024 * aspect);
+  const g = c.getContext('2d');
+  const hue = (i / P.sides) * 360;
+  const grad = g.createLinearGradient(0, 0, c.width, c.height);
+  grad.addColorStop(0, `hsl(${hue}, 70%, 62%)`);
+  grad.addColorStop(1, `hsl(${hue + 50}, 70%, 28%)`);
+  g.fillStyle = grad; g.fillRect(0, 0, c.width, c.height);
+  g.strokeStyle = 'rgba(255,255,255,0.18)'; g.lineWidth = 2;
+  for (let x = 0; x <= c.width; x += c.width / 8) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, c.height); g.stroke(); }
+  for (let y = 0; y <= c.height; y += c.height / 4) { g.beginPath(); g.moveTo(0, y); g.lineTo(c.width, y); g.stroke(); }
+  g.fillStyle = 'rgba(255,255,255,0.9)';
+  g.font = `bold ${c.height * 0.45}px system-ui, sans-serif`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(String(i + 1), c.width / 2, c.height / 2);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  texCache.set(key, t);
+  return t;
+}
+
+const frameMat = new THREE.MeshStandardMaterial({ color: 0x555a66, roughness: 0.5, metalness: 0.6 });
+const wireMat = new THREE.LineBasicMaterial({ color: 0x9aa0ad });
+const pjMat = new THREE.MeshStandardMaterial({ color: 0x16171b, roughness: 0.6, metalness: 0.2 });
+const lensMat = new THREE.MeshStandardMaterial({ color: 0x9fd0ff, emissive: 0x4a90d0, roughness: 0.2 });
+const beamLineMat = new THREE.LineBasicMaterial({ color: 0xcfe6ff, transparent: true, opacity: 0.45 });
+const beamFillMat = new THREE.MeshBasicMaterial({
+  color: 0xcfe6ff, transparent: true, opacity: 0.045, side: THREE.DoubleSide, depthWrite: false,
+});
+
+const rig = new THREE.Group();
+scene.add(rig);
+const wires = new THREE.Group();    // 吊りワイヤー (ワールド座標)
+scene.add(wires);
+const infoEl = document.getElementById('info');
+let apothem = 0, radius = 0;
+
+function build() {
+  for (const grp of [rig, wires]) {
+    grp.traverse((o) => o.geometry?.dispose());
+    grp.clear();
+  }
+  rig.position.set(P.rigX, 0, P.rigZ);
+  glow.position.set(P.rigX, P.bottomY + P.screenH / 2, P.rigZ);
+  const n = P.sides, w = P.screenW, h = P.screenH;
+  const step = (Math.PI * 2) / n;
+  apothem = w / (2 * Math.tan(Math.PI / n));   // 中心から面までの距離
+  radius  = w / (2 * Math.sin(Math.PI / n));   // 中心から頂点までの距離
+  const tilt = THREE.MathUtils.degToRad(P.tilt);
+  rig.rotation.y = THREE.MathUtils.degToRad(P.yaw);
+
+  // 投写距離 (レンズ先端〜スクリーン)。レンズは画面に正対させ、台形補正なしの前提
+  const D = P.throwRatio * w;
+  const sign = P.mode === 'フロント' ? 1 : -1;  // 面の外側(+z) か 内側(-z) か
+  const lensY = h / 2 - (P.shiftV / 100) * h;  // 面ローカル: 底辺が y=0
+
+  const projectors = [], faces = [];
+
+  for (let i = 0; i < n; i++) {
+    const a = i * step;
+
+    // 面グループ: 底辺の中心が原点。ここを軸に傾く (底辺同士はつながったまま)
+    const face = new THREE.Group();
+    face.position.set(Math.sin(a) * apothem, P.bottomY, Math.cos(a) * apothem);
+    face.rotation.order = 'YXZ';
+    face.rotation.y = a;
+    face.rotation.x = tilt;
+    rig.add(face);
+    faces.push(face);
+
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ map: screenTexture(i), side: THREE.DoubleSide })
+    );
+    screen.position.y = h / 2;
+    face.add(screen);
+
+    // フレーム (上下左右)
+    for (const y of [0, h]) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(w, 0.05, 0.05), frameMat);
+      bar.position.y = y;
+      face.add(bar);
+    }
+    for (const x of [-w / 2, w / 2]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.05, h, 0.05), frameMat);
+      post.position.set(x, h / 2, 0);
+      face.add(post);
+    }
+
+    // プロジェクター (面と一緒に傾く = 常に面に正対)
+    const lens = new THREE.Vector3(0, lensY, sign * D);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(PJ.w, PJ.h, PJ.d), pjMat);
+    body.position.set(0, lensY, sign * (D + PJ.d / 2));
+    face.add(body);
+    projectors.push(body);
+    const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.03, 20), lensMat);
+    glass.rotation.x = Math.PI / 2;
+    glass.position.copy(lens);
+    face.add(glass);
+
+    if (P.showBeam) {
+      const c = [[-w / 2, h], [w / 2, h], [w / 2, 0], [-w / 2, 0]].map(([x, y]) => new THREE.Vector3(x, y, 0));
+      const lines = [], tris = [];
+      for (let k = 0; k < 4; k++) {
+        lines.push(lens, c[k]);
+        tris.push(lens, c[k], c[(k + 1) % 4]);
+      }
+      face.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(lines), beamLineMat));
+      face.add(new THREE.Mesh(new THREE.BufferGeometry().setFromPoints(tris), beamFillMat));
+    }
+  }
+
+  // ---- プレーヤー: 各面の正面に1人ずつ、面の方を向く ----
+  const outside = P.playerSide === '外側';
+  const seated = P.playerMode === '椅子';
+  const recline = THREE.MathUtils.degToRad(P.recline);
+  const playerR = outside ? apothem + P.playerDist : Math.max(apothem - P.playerDist, 0);
+  const eyeY = P.personH * (seated ? SEAT_Y + Math.cos(recline) * EYE_FROM_HIP : EYE_STAND);
+  const gazeUp = Math.atan2(P.bottomY + (h / 2) * Math.cos(tilt) - eyeY, Math.abs(apothem - playerR) || 0.01);
+  for (let i = 0; i < n; i++) {
+    const a = i * step;
+    const pl = station({
+      seated, recline, top: topMats[i % topMats.length],
+      headTilt: THREE.MathUtils.clamp(gazeUp, 0, 0.7),
+    });
+    pl.position.set(Math.sin(a) * playerR, 0, Math.cos(a) * playerR);
+    pl.rotation.y = outside ? a + Math.PI : a;
+    rig.add(pl);
+  }
+
+  // ---- チェック ----
+  rig.updateMatrixWorld(true);
+  const p = new THREE.Vector3();
+
+  // 吊りワイヤー: 各面の上辺の両端から、その真上の天井 (舞台側16m / 客席側9m) へ
+  let screenFits = true;
+  for (const face of faces) {
+    for (const x of [-w / 2, w / 2]) {
+      face.localToWorld(p.set(x, h, 0));
+      if (!inRoom(p, 0.05)) screenFits = false;
+      wires.add(new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([p.clone(), new THREE.Vector3(p.x, ceilAt(p.z), p.z)]),
+        wireMat));
+    }
+  }
+
+  let minY = Infinity, maxY = -Infinity, fits = true;
+  for (const b of projectors) {
+    b.getWorldPosition(p);
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    if (!inRoom(p)) fits = false;
+  }
+  // 1面目のビームの中に他の本体が入っていないか
+  let blocked = 0;
+  for (let j = 1; j < n; j++) {
+    projectors[j].getWorldPosition(p);
+    faces[0].worldToLocal(p);
+    const t = (p.z - sign * D) / (-sign * D);       // 0=レンズ, 1=スクリーン
+    if (t <= 0 || t >= 1) continue;
+    const cy = lensY + t * (h / 2 - lensY);
+    if (Math.abs(p.x) < t * w / 2 + PJ.w / 2 && Math.abs(p.y - cy) < t * h / 2 + PJ.h / 2) blocked++;
+  }
+
+  const f = (v) => v.toFixed(2);
+  const mark = (ok, a, b) => `<span class="${ok ? 'ok' : 'ng'}">${ok ? a : b}</span>`;
+  const hRange = minY === maxY || maxY - minY < 0.01 ? `${f(minY)} m` : `${f(minY)}〜${f(maxY)} m`;
+  infoEl.innerHTML =
+    `<b>${PJ.name} × ${n}台 / ${P.mode}投写</b>
+画面 ${f(w)} × ${f(h)} m (対角 ${(Math.hypot(w, h) / 0.0254).toFixed(0)}型)
+投写距離 <b>${f(D)} m</b> (この幅で可能な範囲 ${f(PJ.ratioMin * w)}〜${f(PJ.ratioMax * w)} m)
+本体の高さ ${hRange}
+スクリーンが部屋に収まるか: ${mark(screenFits, 'OK', 'はみ出す')}
+本体が部屋に収まるか: ${mark(fits, 'OK', 'はみ出す')}
+他機がビームを遮るか: ${mark(!blocked, 'なし', blocked + '台が光路内')}` +
+    (P.mode === 'リア'
+      ? `\n六角形の内法 (面〜対面) ${f(apothem * 2)} m: ${mark(D + PJ.d < apothem * 2, '収まる', '対面に当たる')}`
+      : `\n中心から本体後端まで ${f(apothem + D + PJ.d)} m`) +
+    `\nプレーヤー (${P.playerMode}・${P.playerSide}): 画面中心への仰角 ${THREE.MathUtils.radToDeg(gazeUp).toFixed(0)}°` +
+    (seated ? ` / 倒し角 ${P.recline}°` : '') +
+    (maxNote ? `\n${maxNote}` : '');
+
+  placeProps((outside ? playerR : apothem) + 1.6);
+
+  return { ok: screenFits && fits && !blocked && (P.mode !== 'リア' || D + PJ.d < apothem * 2) };
+}
+
+// 今の位置・回転・傾き・投写方式のまま、16:9 で収まる最大の面幅を二分探索
+const MAX_W = 6.64;   // 300型 (16:9) の幅。PT-FRQ60 の投写画面サイズ上限として仮定
+let maxNote = '';
+function findMaxScreen() {
+  const keep = { w: P.screenW, h: P.screenH, r: P.throwRatio };
+  P.throwRatio = PJ.ratioMin;
+  const test = (w) => { P.screenW = w; P.screenH = w * 9 / 16; maxNote = ''; return build().ok; };
+  let lo = 1.5, hi = MAX_W, res;
+  if (test(hi)) res = hi;
+  else if (!test(lo)) res = 0;
+  else { for (let k = 0; k < 12; k++) { const m = (lo + hi) / 2; test(m) ? (lo = m) : (hi = m); } res = lo; }
+  P.screenW = keep.w; P.screenH = keep.h; P.throwRatio = keep.r;
+  maxNote = res
+    ? `<b>最大サイズ (${P.mode}, 最広角, 16:9)</b>: ${res.toFixed(2)} × ${(res * 9 / 16).toFixed(2)} m` +
+      ` (${(Math.hypot(res, res * 9 / 16) / 0.0254).toFixed(0)}型)` + (res >= MAX_W ? ' ※300型の上限' : '')
+    : '<b>最大サイズ</b>: この条件では収まらない';
+  build();
+  return res;
+}
+
+// スクリーンの光が床に落ちる雰囲気
+const glow = new THREE.PointLight(0xffffff, 60, 30, 1.4);
+scene.add(glow);
+
+// ---- プレーヤー (立ち / リクライニング椅子) ----
+// 身長 1 を基準に関節で組んだマネキン。+z が正面。
+const skinMat  = new THREE.MeshStandardMaterial({ color: 0xd9b99b, roughness: 0.8 });
+const pantsMat = new THREE.MeshStandardMaterial({ color: 0x2b2e36, roughness: 0.9 });
+const hairMat  = new THREE.MeshStandardMaterial({ color: 0x1c1a19, roughness: 1.0 });
+const topMats  = [0x6b7a90, 0x8a5a4a, 0x5f8a6e, 0x8a7f4a, 0x6a5a8a, 0x4a7f8a].map(
+  (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 }));
+const padMat   = new THREE.MeshStandardMaterial({ color: 0x8fb3ad, roughness: 0.6 });   // 椅子のクッション
+const baseMat  = new THREE.MeshStandardMaterial({ color: 0xc9ccd2, roughness: 0.4, metalness: 0.5 });
+const gearMat   = new THREE.MeshStandardMaterial({ color: 0x23262d, roughness: 0.5, metalness: 0.4 });  // ヘッドギア・コントローラー
+const accentMat = new THREE.MeshStandardMaterial({ color: 0x7fe0ff, emissive: 0x2aa6d6, roughness: 0.3 });
+const cabMat    = new THREE.MeshStandardMaterial({ color: 0x4a4f5a, roughness: 0.7, metalness: 0.2 });  // 筐体
+const casterMat = new THREE.MeshStandardMaterial({ color: 0x111214, roughness: 0.8 });
+const cableMat  = new THREE.MeshStandardMaterial({ color: 0x0d0e10, roughness: 0.9 });
+
+// 2点を結ぶカプセル (手足・胴)
+function limb(parent, a, b, r, mat) {
+  const va = new THREE.Vector3(...a), vb = new THREE.Vector3(...b);
+  const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, va.distanceTo(vb), 4, 12), mat);
+  m.position.copy(va).add(vb).multiplyScalar(0.5);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), vb.clone().sub(va).normalize());
+  parent.add(m);
+  return m;
+}
+function box(parent, w, h, d, x, y, z, mat) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+
+const SEAT_Y = 0.34;   // 椅子の座面の高さ (身長比)。1.7m の人で約 0.58m
+const EYE_STAND = 0.93, EYE_FROM_HIP = 0.42;
+
+// seated: 椅子に座るか / recline: 背もたれの倒し角 (rad, 0=直立) / headTilt: 立ち姿で見上げる角度 (rad)
+function player({ seated, recline = 0, headTilt = 0, top = topMats[0], height = P.personH }) {
+  const g = new THREE.Group();
+  const hipW = 0.055, shW = 0.115;
+  const R = seated ? recline : 0;
+  const hipFlex = seated ? THREE.MathUtils.degToRad(82) : 0;
+  // 倒すほど膝が伸びてレッグレストが上がる (歯医者の椅子の動き)
+  const kneeFlex = seated
+    ? THREE.MathUtils.degToRad(THREE.MathUtils.lerp(72, 22, Math.min(recline / THREE.MathUtils.degToRad(70), 1)))
+    : 0;
+
+  const pelvisG = new THREE.Group();
+  pelvisG.position.y = seated ? SEAT_Y : 0.53;
+  g.add(pelvisG);
+  limb(pelvisG, [-hipW, 0.02, 0], [hipW, 0.02, 0], 0.062, pantsMat).scale.z = 0.8;
+
+  // 上半身
+  const torsoG = new THREE.Group();
+  torsoG.rotation.x = -R;
+  pelvisG.add(torsoG);
+  limb(torsoG, [0, 0.07, 0], [0, 0.24, 0], 0.085, top).scale.set(1.15, 1, 0.72);
+  limb(torsoG, [-shW + 0.02, 0.28, 0], [shW - 0.02, 0.28, 0], 0.045, top).scale.z = 0.85;
+  for (const s of [-1, 1]) {
+    limb(torsoG, [s * shW, 0.29, 0], [s * (shW + 0.02), 0.12, -0.01], 0.03, top);
+    // 前腕は体の前へ。両手でコントローラーを持つ
+    limb(torsoG, [s * (shW + 0.02), 0.12, -0.01], [s * 0.05, 0.1, 0.16], 0.025, skinMat);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.03, 10, 8), skinMat);
+    hand.scale.set(1, 0.8, 1.1);
+    hand.position.set(s * 0.045, 0.1, 0.19);
+    torsoG.add(hand);
+  }
+  box(torsoG, 0.13, 0.03, 0.06, 0, 0.1, 0.205, gearMat);          // コントローラー
+  const ctrlAnchor = new THREE.Object3D();
+  ctrlAnchor.position.set(0, 0.09, 0.235);
+  torsoG.add(ctrlAnchor);
+  const head = new THREE.Group();
+  head.position.set(0, 0.32, 0);
+  head.rotation.x = seated ? 0 : -headTilt;
+  torsoG.add(head);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.03, 0.06, 10), skinMat);
+  neck.position.y = 0.02;
+  head.add(neck);
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.066, 20, 16), skinMat);
+  skull.scale.set(0.92, 1.15, 1.02);
+  skull.position.set(0, 0.105, 0.005);
+  head.add(skull);
+  const hairCap = new THREE.Mesh(
+    new THREE.SphereGeometry(0.07, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.55), hairMat);
+  hairCap.scale.set(0.94, 1.12, 1.05);
+  hairCap.position.set(0, 0.112, -0.006);
+  hairCap.rotation.x = -0.35;
+  head.add(hairCap);
+
+  // 電動ヘッドギア: 頭を一周するバンド + 頭頂のアーチ + 両耳のモーター + 後頭部のユニット
+  const band = new THREE.Mesh(new THREE.TorusGeometry(0.071, 0.011, 8, 28), gearMat);
+  band.rotation.x = Math.PI / 2;
+  band.position.set(0, 0.125, 0.003);
+  head.add(band);
+  const arch = new THREE.Mesh(new THREE.TorusGeometry(0.076, 0.009, 8, 20, Math.PI), gearMat);
+  arch.position.set(0, 0.118, 0.003);
+  head.add(arch);
+  for (const s of [-1, 1]) {
+    const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.022, 16), gearMat);
+    motor.rotation.z = Math.PI / 2;
+    motor.position.set(s * 0.078, 0.118, 0.003);
+    head.add(motor);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.004, 12), accentMat);
+    cap.rotation.z = Math.PI / 2;
+    cap.position.set(s * 0.091, 0.118, 0.003);
+    head.add(cap);
+  }
+  box(head, 0.055, 0.038, 0.028, 0, 0.125, -0.082, gearMat);
+  const headAnchor = new THREE.Object3D();
+  headAnchor.position.set(0, 0.125, -0.098);
+  head.add(headAnchor);
+  g.userData = { headAnchor, ctrlAnchor };
+
+  // 脚: 股関節 → 膝 → 足
+  for (const s of [-1, 1]) {
+    const thighG = new THREE.Group();
+    thighG.position.set(s * hipW, 0, 0);
+    thighG.rotation.x = -hipFlex;
+    pelvisG.add(thighG);
+    limb(thighG, [0, 0, 0], [0, -0.24, 0], 0.047, pantsMat);
+    const shinG = new THREE.Group();
+    shinG.position.y = -0.24;
+    shinG.rotation.x = kneeFlex;
+    thighG.add(shinG);
+    limb(shinG, [0, 0, 0], [0, -0.24, 0], 0.036, pantsMat);
+    box(shinG, 0.055, 0.035, 0.145, 0, -0.272, 0.035, hairMat);
+  }
+
+  // リクライニング椅子: 背もたれ・座面・レッグレストが体と同じ角度で動く
+  if (seated) {
+    const backG = new THREE.Group();
+    backG.rotation.x = -R;
+    pelvisG.add(backG);
+    box(backG, 0.32, 0.42, 0.05, 0, 0.17, -0.1, padMat);
+    box(backG, 0.17, 0.13, 0.05, 0, 0.43, -0.095, padMat);       // ヘッドレスト
+    const seatG = new THREE.Group();
+    seatG.rotation.x = -hipFlex;
+    pelvisG.add(seatG);
+    box(seatG, 0.32, 0.31, 0.05, 0, -0.105, -0.08, padMat);
+    const legG = new THREE.Group();
+    legG.position.y = -0.24;
+    legG.rotation.x = kneeFlex;
+    seatG.add(legG);
+    box(legG, 0.3, 0.3, 0.04, 0, -0.14, -0.065, padMat);         // レッグレスト
+    // 台座
+    box(g, 0.2, 0.06, 0.26, 0, SEAT_Y - 0.135, 0.09, baseMat);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, SEAT_Y - 0.16, 16), baseMat);
+    post.position.set(0, (SEAT_Y - 0.16) / 2, 0.07);
+    g.add(post);
+    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.2, 0.025, 24), baseMat);
+    plate.position.set(0, 0.0125, 0.07);
+    g.add(plate);
+  }
+
+  g.scale.setScalar(height);
+  return g;
+}
+
+// ゲーム筐体 (キャスター付きの箱)。寸法は仮: 幅0.5 × 奥行0.5 × 高さ約0.95m
+const CAB = { w: 0.5, d: 0.5, h: 0.85, caster: 0.045, x: 0.8, z: -0.15 };
+function cabinet() {
+  const c = new THREE.Group();
+  const lift = CAB.caster * 2 + 0.01;
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(CAB.caster, CAB.caster, 0.03, 14), casterMat);
+    wheel.rotation.z = Math.PI / 2;
+    wheel.position.set(sx * (CAB.w / 2 - 0.06), CAB.caster, sz * (CAB.d / 2 - 0.06));
+    c.add(wheel);
+    box(c, 0.03, 0.02, 0.04, sx * (CAB.w / 2 - 0.06), lift - 0.01, sz * (CAB.d / 2 - 0.06), casterMat);
+  }
+  box(c, CAB.w, CAB.h, CAB.d, 0, lift + CAB.h / 2, 0, cabMat);
+  box(c, CAB.w - 0.04, 0.015, CAB.d - 0.04, 0, lift + CAB.h + 0.007, 0, gearMat);        // 天板
+  box(c, CAB.w * 0.6, 0.02, 0.01, 0, lift + CAB.h - 0.12, CAB.d / 2 + 0.004, accentMat); // 前面のライン
+  for (let k = 0; k < 4; k++)                                                            // 通気スリット
+    box(c, CAB.w * 0.6, 0.012, 0.01, 0, lift + 0.12 + k * 0.04, CAB.d / 2 + 0.004, gearMat);
+  box(c, CAB.w * 0.6, 0.03, 0.03, 0, lift + CAB.h - 0.06, -CAB.d / 2 - 0.035, gearMat);   // 押し手
+  return c;
+}
+
+// たるみのあるケーブル
+function cable(parent, a, b, sag) {
+  const mid = a.clone().lerp(b, 0.5);
+  mid.y = Math.max(mid.y - sag, 0.03);
+  const curve = new THREE.CatmullRomCurve3([a, mid, b]);
+  parent.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.008, 6), cableMat));
+}
+
+// プレーヤー1人分のセット: 人 (+椅子) + 筐体 + ヘッドギア/コントローラーへのケーブル
+function station(opt) {
+  const st = new THREE.Group();
+  const pl = player(opt);
+  st.add(pl);
+  const cab = cabinet();
+  cab.position.set(CAB.x, 0, CAB.z);
+  st.add(cab);
+  st.updateMatrixWorld(true);   // まだシーンに入れる前なので、ワールド座標 = セット内の座標
+  const top = CAB.caster * 2 + 0.01 + CAB.h;
+  const portHead = new THREE.Vector3(CAB.x - CAB.w / 2 + 0.08, top, CAB.z - 0.1);
+  const portCtrl = new THREE.Vector3(CAB.x - CAB.w / 2, top - 0.25, CAB.z + 0.1);
+  cable(st, portHead, pl.userData.headAnchor.getWorldPosition(new THREE.Vector3()), 0.15);
+  cable(st, portCtrl, pl.userData.ctrlAnchor.getWorldPosition(new THREE.Vector3()), 0.3);
+  return st;
+}
+
+// ---- 周囲の小道具: 公衆電話・ラジオ・テレビ・映写機・スライドプロジェクター ----
+const props = new THREE.Group();
+scene.add(props);
+const M = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.7, ...o });
+const pm = {
+  plinth: M(0xcfcfca), green: M(0x86c25c), dark: M(0x25262a), wood: M(0x7a5232),
+  cream: M(0xd9cfb8), metal: M(0x9aa0a8, { metalness: 0.6, roughness: 0.4 }),
+  olive: M(0x56604a), crt: M(0x0e1820, { emissive: 0x4f86a8, roughness: 0.2 }),
+  lamp: M(0xfff0c8, { emissive: 0xffd98a }),
+  beam: new THREE.MeshBasicMaterial({ color: 0xffe9b8, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false }),
+};
+function cyl(parent, r1, r2, len, x, y, z, mat, axis = 'y') {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r2, len, 20), mat);
+  if (axis === 'x') m.rotation.z = Math.PI / 2;
+  if (axis === 'z') m.rotation.x = Math.PI / 2;
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+// 天板 + 4本脚の台。天板の上面の高さを返す
+function table(g, w, d, h, mat) {
+  box(g, w, 0.04, d, 0, h - 0.02, 0, mat);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1])
+    box(g, 0.035, h - 0.04, 0.035, sx * (w / 2 - 0.04), (h - 0.04) / 2, sz * (d / 2 - 0.04), mat);
+  return h;
+}
+// レンズ先からの光 (+z 向き)
+function lightCone(g, y, z, len, r) {
+  cyl(g, 0.03, 0.03, 0.006, 0, y, z, pm.lamp, 'z');
+  const c = new THREE.Mesh(new THREE.ConeGeometry(r, len, 20, 1, true), pm.beam);
+  c.rotation.x = -Math.PI / 2;
+  c.position.set(0, y, z + len / 2);
+  g.add(c);
+}
+
+const PROP_MAKERS = {
+  // 緑の公衆電話 (台の上)
+  phone() {
+    const g = new THREE.Group();
+    box(g, 0.42, 1.0, 0.36, 0, 0.5, 0, pm.metal);
+    box(g, 0.34, 0.4, 0.24, 0, 1.2, 0, pm.green);
+    box(g, 0.13, 0.035, 0.01, 0.06, 1.34, 0.122, pm.dark);       // 表示窓
+    box(g, 0.13, 0.14, 0.012, 0.06, 1.22, 0.122, pm.cream);      // ダイヤルボタン
+    box(g, 0.06, 0.05, 0.012, 0.09, 1.07, 0.122, pm.dark);       // 返却口
+    box(g, 0.05, 0.008, 0.02, 0.09, 1.404, 0.05, pm.dark);       // 硬貨投入口
+    limb(g, [-0.105, 1.12, 0.145], [-0.105, 1.3, 0.145], 0.02, pm.dark);   // 受話器
+    box(g, 0.055, 0.05, 0.05, -0.105, 1.32, 0.14, pm.dark);
+    box(g, 0.055, 0.05, 0.05, -0.105, 1.1, 0.14, pm.dark);
+    cable(g, new THREE.Vector3(-0.105, 1.075, 0.14), new THREE.Vector3(-0.02, 1.0, 0.125), 0.16);
+    return g;
+  },
+  // トランジスタラジオ (展示台の上)
+  radio() {
+    const g = new THREE.Group();
+    box(g, 0.42, 0.85, 0.42, 0, 0.425, 0, pm.plinth);
+    box(g, 0.4, 0.24, 0.14, 0, 0.97, 0, pm.wood);
+    cyl(g, 0.085, 0.085, 0.012, -0.085, 0.97, 0.071, pm.dark, 'z');   // スピーカー
+    cyl(g, 0.045, 0.045, 0.014, 0.11, 1.0, 0.071, pm.cream, 'z');     // 選局ダイヤル
+    cyl(g, 0.016, 0.016, 0.02, 0.07, 0.9, 0.075, pm.metal, 'z');
+    cyl(g, 0.016, 0.016, 0.02, 0.15, 0.9, 0.075, pm.metal, 'z');
+    box(g, 0.3, 0.015, 0.02, 0, 1.115, 0, pm.dark);                   // 取っ手
+    const ant = cyl(g, 0.004, 0.004, 0.5, 0.24, 1.31, -0.04, pm.metal);
+    ant.rotation.z = -0.3;
+    return g;
+  },
+  // ブラウン管テレビ (脚付きの台の上)
+  tv() {
+    const g = new THREE.Group();
+    const top = table(g, 0.66, 0.46, 0.5, pm.wood);
+    box(g, 0.62, 0.5, 0.42, 0, top + 0.25, 0, pm.dark);
+    box(g, 0.4, 0.36, 0.16, 0, top + 0.25, -0.28, pm.dark);           // 後ろの出っ張り
+    box(g, 0.44, 0.35, 0.02, -0.065, top + 0.26, 0.205, pm.crt);      // 画面
+    cyl(g, 0.028, 0.028, 0.025, 0.235, top + 0.36, 0.215, pm.metal, 'z');
+    cyl(g, 0.028, 0.028, 0.025, 0.235, top + 0.26, 0.215, pm.metal, 'z');
+    box(g, 0.07, 0.09, 0.01, 0.235, top + 0.12, 0.212, pm.metal);     // スピーカー
+    for (const s of [-1, 1]) {                                        // 室内アンテナ
+      const a = cyl(g, 0.004, 0.004, 0.5, s * 0.115, top + 0.5 + 0.22, 0, pm.metal);
+      a.rotation.z = -s * 0.48;
+    }
+    return g;
+  },
+  // 映写機 (2つのリール、台の上)
+  film() {
+    const g = new THREE.Group();
+    const top = table(g, 0.5, 0.42, 0.9, pm.metal);
+    box(g, 0.16, 0.3, 0.38, 0, top + 0.15, 0, pm.olive);
+    box(g, 0.14, 0.16, 0.14, 0, top + 0.1, -0.24, pm.dark);           // ランプハウス
+    cyl(g, 0.045, 0.04, 0.13, 0, top + 0.17, 0.25, pm.metal, 'z');    // レンズ
+    for (const z of [0.16, -0.2]) {                                   // アームとリール
+      box(g, 0.02, 0.24, 0.03, 0.09, top + 0.38, z, pm.dark);
+      cyl(g, 0.16, 0.16, 0.022, 0.11, top + 0.5, z, pm.metal, 'x');
+      cyl(g, 0.05, 0.05, 0.03, 0.11, top + 0.5, z, pm.dark, 'x');
+    }
+    lightCone(g, top + 0.17, 0.32, 1.6, 0.4);
+    return g;
+  },
+  // スライドプロジェクター (回転トレイ式、展示台の上)
+  slide() {
+    const g = new THREE.Group();
+    box(g, 0.42, 0.9, 0.42, 0, 0.45, 0, pm.plinth);
+    box(g, 0.3, 0.11, 0.3, 0, 0.955, 0, pm.cream);
+    cyl(g, 0.125, 0.125, 0.06, 0, 1.04, -0.02, pm.dark);              // 円形トレイ
+    cyl(g, 0.04, 0.04, 0.065, 0, 1.04, -0.02, pm.cream);
+    cyl(g, 0.036, 0.036, 0.11, 0, 0.96, 0.2, pm.dark, 'z');           // レンズ
+    lightCone(g, 0.96, 0.26, 1.6, 0.36);
+    return g;
+  },
+};
+
+// 乱数の種から決まる配置 (同じ種なら同じ並び)
+function mulberry32(a) {
+  return () => {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let propsKey = '';
+// keepout: 六角形の中心からこの半径の内側 (プレーヤーの輪) には置かない
+function placeProps(keepout) {
+  const key = [P.propSeed, P.propCount, P.rigX, P.rigZ, keepout.toFixed(1)].join('|');
+  if (key === propsKey) return;
+  propsKey = key;
+  props.traverse((o) => o.geometry?.dispose());
+  props.clear();
+  const rnd = mulberry32(P.propSeed * 7919 + 13);
+  const types = Object.keys(PROP_MAKERS);
+  const order = Array.from({ length: P.propCount }, (_, i) => types[i % types.length]);
+  for (let i = order.length - 1; i > 0; i--) {          // シャッフル
+    const j = Math.floor(rnd() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  const placed = [];
+  const S = ROOM.stage, H = ROOM.house, m = 0.8;
+  for (const type of order) {
+    for (let tries = 0; tries < 400; tries++) {
+      const z = -S.depth + m + rnd() * (S.depth + H.depth - 2 * m);
+      const x = (rnd() * 2 - 1) * (zoneAt(z).halfW - m);
+      if (Math.hypot(x - P.rigX, z - P.rigZ) < keepout) continue;
+      if (placed.some((q) => Math.hypot(q.x - x, q.z - z) < 1.8)) continue;
+      placed.push({ x, z });
+      const g = PROP_MAKERS[type]();
+      g.position.set(x, 0, z);
+      // おおよそ中心の方を向け、少しばらつかせる
+      g.rotation.y = Math.atan2(P.rigX - x, P.rigZ - z) + (rnd() - 0.5) * 1.6;
+      props.add(g);
+      break;
+    }
+  }
+}
+
+build();
+
+// ---- 操作パネル ----
+const gui = new GUI({ title: '設定' });
+const gs = gui.addFolder('スクリーン');
+gs.add(P, 'yaw', -180, 180, 1).name('全体の回転 (°)');
+gs.add(P, 'tilt', 0, 45, 1).name('面の傾き (°)');
+gs.add(P, 'rigX', -8, 8, 0.1).name('位置 左右 (m)');
+gs.add(P, 'rigZ', -10, 11, 0.1).name('位置 前後 (m)');
+gs.add(P, 'screenW', 2, 6, 0.05).name('幅 (m)');
+gs.add(P, 'screenH', 1, 4, 0.05).name('高さ (m)');
+gs.add(P, 'bottomY', 0, 6, 0.05).name('下端の高さ (m)');
+const gp = gui.addFolder('プロジェクター ' + PJ.name);
+gp.add(P, 'mode', ['フロント', 'リア']).name('投写方式');
+gp.add(P, 'throwRatio', PJ.ratioMin, PJ.ratioMax, 0.01).name('スローレシオ');
+gp.add(P, 'shiftV', -PJ.shiftVMax, PJ.shiftVMax, 1).name('上下シフト (%)');
+gp.add(P, 'showBeam').name('光路を表示');
+gp.add({ run: findMaxScreen }, 'run').name('最大サイズを計算');
+const gl = gui.addFolder('プレーヤー');
+gl.add(P, 'playerMode', ['椅子', '立ち']).name('モード');
+gl.add(P, 'playerSide', ['外側', '内側']).name('位置');
+gl.add(P, 'playerDist', 0.5, 8, 0.1).name('面からの距離 (m)');
+gl.add(P, 'recline', 0, 75, 1).name('椅子の倒し角 (°)');
+const go = gui.addFolder('小道具');
+go.add(P, 'propCount', 0, 20, 1).name('個数');
+go.add({ shuffle() { P.propSeed++; build(); } }, 'shuffle').name('並べ直す');
+gui.onChange((e) => { if (e.property !== 'run' && e.property !== 'shuffle') { maxNote = ''; build(); } });
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+renderer.setAnimationLoop(() => {
+  controls.update();
+  renderer.render(scene, camera);
+});
+
+// 確認用
+window.__space = { P, build, gui, findMaxScreen, camera, controls, props };
+</script>
+</body>
+</html>
